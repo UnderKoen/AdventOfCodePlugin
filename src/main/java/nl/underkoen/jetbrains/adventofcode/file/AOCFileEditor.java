@@ -37,6 +37,7 @@ public class AOCFileEditor implements FileEditor, DumbAware {
     private static final String AOC_ORIGIN = "https://adventofcode.com";
     private final Day file;
     private final AOCFileEditorComponent component;
+    private volatile boolean browserCreated;
 
     public AOCFileEditor(Day file) {
         this.file = file;
@@ -54,12 +55,7 @@ public class AOCFileEditor implements FileEditor, DumbAware {
 
         CredentialAttributes credentialAttributes = createCredentialAttributes();
         String password = PasswordSafe.getInstance().getPassword(credentialAttributes);
-        if (password == null) {
-            browser.loadURL(component.getUrl());
-            return;
-        }
-
-        JBCefCookie session = new JBCefCookie(
+        JBCefCookie session = password == null ? null : new JBCefCookie(
                 "session",
                 password,
                 ".adventofcode.com",
@@ -70,6 +66,9 @@ public class AOCFileEditor implements FileEditor, DumbAware {
         browser.getJBCefClient().addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
             @Override
             public void onAfterCreated(CefBrowser cefBrowser) {
+                browserCreated = true;
+                if (session == null) return;
+
                 ApplicationManager.getApplication().executeOnPooledThread(() -> {
                     try {
                         if (!browser.isDisposed()) {
@@ -89,6 +88,9 @@ public class AOCFileEditor implements FileEditor, DumbAware {
                 });
             }
         }, browser.getCefBrowser());
+        if (session == null) {
+            browser.loadURL(component.getUrl());
+        }
     }
 
     @Override
@@ -140,7 +142,7 @@ public class AOCFileEditor implements FileEditor, DumbAware {
     public void dispose() {
         JBCefBrowser browser = component.getBrowser();
         try {
-            if (!browser.isCefBrowserCreated()) return;
+            if (!browserCreated) return;
             List<JBCefCookie> cookies = browser.getJBCefCookieManager().getCookies();
             if (cookies == null) return;
 
