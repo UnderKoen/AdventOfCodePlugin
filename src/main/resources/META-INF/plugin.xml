@@ -4,6 +4,7 @@
     <vendor url="underkoen.nl" email="koen@underkoen.nl">UnderKoen</vendor>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.jcef</depends>
 
     <actions>
         <group id="aoc">

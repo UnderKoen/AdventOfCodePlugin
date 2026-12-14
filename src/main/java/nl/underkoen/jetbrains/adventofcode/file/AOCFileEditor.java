@@ -5,6 +5,8 @@ import com.intellij.credentialStore.CredentialAttributesKt;
 import com.intellij.credentialStore.Credentials;
 import com.intellij.ide.passwordSafe.PasswordSafe;
 import com.intellij.ide.util.PropertiesComponent;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorLocation;
 import com.intellij.openapi.fileEditor.FileEditorState;
@@ -16,6 +18,7 @@ import com.intellij.ui.jcef.JBCefCookie;
 import nl.underkoen.jetbrains.adventofcode.general.Day;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
+import org.cef.handler.CefLifeSpanHandlerAdapter;
 import org.cef.handler.CefLoadHandlerAdapter;
 import org.cef.network.CefRequest;
 import org.jetbrains.annotations.Nls;
@@ -25,10 +28,16 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.*;
 import java.beans.PropertyChangeListener;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class AOCFileEditor implements FileEditor, DumbAware {
+    private static final Logger LOG = Logger.getInstance(AOCFileEditor.class);
+    private static final String AOC_ORIGIN = "https://adventofcode.com";
     private final Day file;
     private final AOCFileEditorComponent component;
+    private volatile boolean browserCreated;
 
     public AOCFileEditor(Day file) {
         this.file = file;
@@ -46,15 +55,42 @@ public class AOCFileEditor implements FileEditor, DumbAware {
 
         CredentialAttributes credentialAttributes = createCredentialAttributes();
         String password = PasswordSafe.getInstance().getPassword(credentialAttributes);
-        if (password == null) return;
-        browser.getJBCefCookieManager().setCookie("https://adventofcode.com", new JBCefCookie(
+        JBCefCookie session = password == null ? null : new JBCefCookie(
                 "session",
                 password,
                 ".adventofcode.com",
                 "/",
                 true,
                 false
-        ), false);
+        );
+        browser.getJBCefClient().addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
+            @Override
+            public void onAfterCreated(CefBrowser cefBrowser) {
+                browserCreated = true;
+                if (session == null) return;
+
+                ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                    try {
+                        if (!browser.isDisposed()) {
+                            browser.getJBCefCookieManager().setCookie(AOC_ORIGIN, session).get(5, TimeUnit.SECONDS);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException | TimeoutException | RuntimeException e) {
+                        LOG.warn("Could not restore the Advent of Code session");
+                    } finally {
+                        SwingUtilities.invokeLater(() -> {
+                            if (!browser.isDisposed()) {
+                                browser.loadURL(component.getUrl());
+                            }
+                        });
+                    }
+                });
+            }
+        }, browser.getCefBrowser());
+        if (session == null) {
+            browser.loadURL(component.getUrl());
+        }
     }
 
     @Override
@@ -104,19 +140,22 @@ public class AOCFileEditor implements FileEditor, DumbAware {
 
     @Override
     public void dispose() {
-        List<JBCefCookie> cookies = component.getBrowser().getJBCefCookieManager().getCookies();
-        if (cookies == null) return;
+        JBCefBrowser browser = component.getBrowser();
+        try {
+            if (!browserCreated) return;
+            List<JBCefCookie> cookies = browser.getJBCefCookieManager().getCookies();
+            if (cookies == null) return;
 
-        cookies.removeIf(cookie -> !cookie.getDomain().equals(".adventofcode.com"));
-        cookies.removeIf(cookie -> !cookie.getName().equals("session"));
-
-        if (cookies.size() == 0) return;;
-
-        JBCefCookie session = cookies.get(0);
-
-        CredentialAttributes credentialAttributes = createCredentialAttributes();
-        Credentials credentials = new Credentials("", session.getValue());
-        PasswordSafe.getInstance().set(credentialAttributes, credentials);
+            for (JBCefCookie cookie : cookies) {
+                if (".adventofcode.com".equals(cookie.getDomain()) && "session".equals(cookie.getName())) {
+                    Credentials credentials = new Credentials("", cookie.getValue());
+                    PasswordSafe.getInstance().set(createCredentialAttributes(), credentials);
+                    break;
+                }
+            }
+        } finally {
+            browser.dispose();
+        }
     }
 
     private static CredentialAttributes createCredentialAttributes() {

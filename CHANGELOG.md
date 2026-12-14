@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+- Open puzzle tabs on IntelliJ IDEA 2026.2 and later by declaring the bundled JCEF dependency.
+- Wait for the embedded browser before restoring the Advent of Code session.
+
 ## 0.0.3 - 2022-12-02
 - Removed version restriction
 
